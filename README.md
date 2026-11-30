@@ -1,8 +1,8 @@
 # Upfall Isles
 
-[![made with make.fun](https://img.shields.io/badge/made%20with-make.fun-ff8f56?style=flat-square)](https://make.fun/?ref=razveed6)
-[![built in Freebuff](https://img.shields.io/badge/built%20in-Freebuff-3fc9bb?style=flat-square)](https://freebuff.com/)
-[![license: MIT](https://img.shields.io/badge/license-MIT-6f8195?style=flat-square)](LICENSE)
+[![make.fun · make-minecraft-01](https://make.fun/badge/make-minecraft-01.svg)](https://make.fun/bounty/make-minecraft-01?utm_source=github&utm_medium=readme&utm_campaign=make-minecraft-01)
+[![rank](https://make.fun/badge/make-minecraft-01/kusomiw7/make-minecraft-twist/rank.svg)](https://make.fun/bounty/make-minecraft-01/leaderboard?utm_source=github&utm_medium=readme&utm_campaign=make-minecraft-01)
+[![reward](https://make.fun/badge/make-minecraft-01/kusomiw7/make-minecraft-twist/reward.svg)](https://make.fun/bounty/make-minecraft-01?utm_source=github&utm_medium=readme&utm_campaign=make-minecraft-01)
 
 Two islands float in a hollow at dusk. **Loamfall** is the warm one underfoot: turf over claystone,
 a slate heart, chalk strata, and a rim that crumbles away into a tapered keel. **Halcyon Reach** hangs
