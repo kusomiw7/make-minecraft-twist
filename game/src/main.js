@@ -1,9 +1,11 @@
-// Boot and the single animation loop: title, play, paused, won, lost. Simulation runs in fixed
-// 1/60 s beats so physics is stable whatever the display does; the HUD is DOM, the world is one
-// merged three.js mesh, and every state change goes through setMode so audio, overlay and HUD
-// never disagree. ?shot=title|upfall|build|victory stages a screenshot scene and sets
-// window.__shotReady when it has painted.
-import { BLOCK_BY_KEY, CAMERA, HOTBAR, PLAYER, REACH, START_LIVES, SUNSTONE_GOAL } from './config.js';
+// Boot, and the single animation loop: title, play, paused, won, lost. Physics advances in fixed
+// 1/60 s beats so it behaves the same at any display rate; the HUD is DOM, the isles are two merged
+// three.js meshes, and every mode change goes through enterMode so sound, overlay and HUD can never
+// disagree. ?shot=title|upfall|build|victory stages a screenshot scene and sets window.__shotReady
+// once it has painted.
+import {
+  BLOCK_BY_KEY, CAMERA, HOTBAR, PLAYER, REACH, START_LIVES, STEP, SUNSTONE_GOAL,
+} from './config.js';
 import { createAudio } from './audio.js';
 import { createEffects } from './effects.js';
 import { createInput } from './input.js';
@@ -12,24 +14,23 @@ import { createRenderer } from './render.js';
 import { createRandom, createWorld } from './world.js';
 import { SHOT_NAMES, stageShot } from './shots.js';
 
-const STEP = 1 / 60;
-const MAX_FRAME = 0.2;
-const params = new URLSearchParams(window.location.search);
-const shotName = params.get('shot');
-const seedParam = Number.parseInt(params.get('seed') ?? '', 10);
-const seed = Number.isInteger(seedParam) ? seedParam : 20261130;
+const LONGEST_FRAME = 0.2;
+const query = new URLSearchParams(window.location.search);
+const shotName = query.get('shot');
+const seedArg = Number.parseInt(query.get('seed') ?? '', 10);
+const seed = Number.isInteger(seedArg) ? seedArg : 20261130;
 
 const canvas = document.getElementById('game');
 const overlay = document.getElementById('overlay');
 const hud = document.getElementById('hud');
-const toastEl = document.getElementById('toast');
-const livesEl = document.getElementById('lives');
-const sunEl = document.getElementById('sungems');
-const gravityEl = document.getElementById('gravity');
-const gravLabel = document.getElementById('gravlabel');
+const toastText = document.getElementById('toast');
+const livesRow = document.getElementById('lives');
+const sunCount = document.getElementById('sungems');
+const gravityBox = document.getElementById('gravity');
+const gravityLabel = document.getElementById('gravlabel');
 const isleValue = document.getElementById('islevalue');
 const isleBox = document.getElementById('islename');
-const hotbarEl = document.getElementById('hotbar');
+const hotbarRow = document.getElementById('hotbar');
 const crosshair = document.getElementById('crosshair');
 
 const audio = createAudio();
@@ -39,12 +40,12 @@ view.syncWorld(world);
 const effects = createEffects(view.scene);
 const input = createInput(canvas);
 
-const MODE = { title: 'title', play: 'play', paused: 'paused', won: 'won', lost: 'lost' };
-const game = { mode: MODE.title, time: 0, started: false, reason: '', shots: 0, best: 0 };
+const MODE = Object.freeze({ title: 'title', play: 'play', paused: 'paused', won: 'won', lost: 'lost' });
+const game = { mode: MODE.title, time: 0, reason: '', shots: 0, best: 0 };
 try {
   game.best = Number.parseFloat(window.localStorage.getItem('upfall-best') ?? '0') || 0;
 } catch {
-  game.best = 0;
+  game.best = 0; // storage can be off; the best then lasts only this visit
 }
 
 const runner = createPlayer(world, {
@@ -57,93 +58,111 @@ const runner = createPlayer(world, {
     audio.gem();
     effects.burst(hit.x + 0.5, hit.y + 0.5, hit.z + 0.5, 0xffd68a, 26, 6.2);
     effects.screenFlash(0.34);
-    toast(`Sunstone found — ${runner.player.sunstones} of ${SUNSTONE_GOAL}`, 1900);
+    showToast(`Sunstone found — ${runner.player.sunstones} of ${SUNSTONE_GOAL}`, 1900);
   },
   onPlace: (x, y, z, data) => {
     audio.place();
     effects.burst(x + 0.5, y + 0.5, z + 0.5, data.color, 6, 2.2);
   },
-  onEmpty: (data) => toast(`No ${data.name} left — mine more`, 1300),
+  onEmpty: (data) => showToast(`No ${data.name} left — mine more`, 1300),
   onJump: () => audio.jump(),
   onLand: () => audio.land(),
   onStep: () => audio.step(),
   onFlip: (gravity) => {
     audio.flip();
     effects.screenFlash(0.24);
-    toast(gravity < 0 ? 'Gravity reversed — falling up' : 'Gravity restored — falling down', 1600);
-    updateHud();
+    showToast(gravity < 0 ? 'Gravity reversed — falling up' : 'Gravity restored — falling down', 1600);
+    refreshHud();
   },
   onHurt: (reason) => {
     audio.hurt();
     effects.screenFlash(0.8);
-    toast(`Lost a life: ${reason}`, 2200);
-    updateHud();
+    showToast(`Lost a life: ${reason}`, 2200);
+    refreshHud();
   },
   onRespawn: () => {
     effects.screenFlash(0.5);
-    toast('The isles pull you back to Loamfall', 1600);
+    showToast('The isles pull you back to Loamfall', 1600);
   },
   onLost: (reason) => {
     game.reason = reason;
-    setMode(MODE.lost);
+    enterMode(MODE.lost);
   },
-  onWin: () => setMode(MODE.won),
+  onWin: () => enterMode(MODE.won),
 });
 const player = runner.player;
 
-// ---- HUD ----------------------------------------------------------------------------------
+// ---- HUD ------------------------------------------------------------------------------------
 
-function buildHotbar() {
-  hotbarEl.innerHTML = '';
-  for (const [index, key] of HOTBAR.entries()) {
-    const data = BLOCK_BY_KEY.get(key);
+function makeHotbar() {
+  hotbarRow.innerHTML = '';
+  HOTBAR.forEach((key, index) => {
+    const block = BLOCK_BY_KEY.get(key);
     const slot = document.createElement('div');
     slot.className = 'slot';
     slot.dataset.index = String(index);
-    slot.innerHTML = `<span class="num">${index + 1}</span><span class="swatch" style="background:#${data.color.toString(16).padStart(6, '0')}"></span><span class="count" data-count>0</span>`;
-    hotbarEl.appendChild(slot);
-  }
+    const swatch = block.color.toString(16).padStart(6, '0');
+    slot.innerHTML = `<span class="num">${index + 1}</span>`
+      + `<span class="swatch" style="background:#${swatch}"></span>`
+      + '<span class="count" data-count>0</span>';
+    hotbarRow.appendChild(slot);
+  });
 }
 
-function updateHud() {
-  sunEl.textContent = String(player.sunstones);
-  livesEl.innerHTML = '';
+// The HUD is redrawn every frame, so rarely changing pieces keep their nodes: only text is
+// rewritten, and the life pips are rebuilt only when a life is actually spent.
+let shownLives = -1;
+const shownCounts = new Map();
+
+function drawLives() {
+  livesRow.innerHTML = '';
   for (let i = 0; i < START_LIVES; i += 1) {
-    const dot = document.createElement('span');
-    dot.className = i < player.lives ? 'life' : 'life spent';
-    livesEl.appendChild(dot);
+    const pip = document.createElement('span');
+    pip.className = i < player.lives ? 'life' : 'life spent';
+    livesRow.appendChild(pip);
   }
-  gravityEl.classList.toggle('up', player.gravity < 0);
-  gravLabel.textContent = player.gravity < 0 ? 'Gravity up' : 'Gravity down';
-  const sky = player.isle === 'sky';
-  isleValue.textContent = sky ? 'Halcyon Reach' : 'Loamfall';
-  isleValue.classList.toggle('sky', sky);
-  isleBox.querySelector('.k').textContent = sky ? 'You hang beneath' : 'You stand on';
-  [...hotbarEl.children].forEach((slot, index) => {
-    const key = HOTBAR[index];
-    const count = player.inventory[key] ?? 0;
+  shownLives = player.lives;
+}
+
+function refreshHud() {
+  sunCount.textContent = String(player.sunstones);
+  if (player.lives !== shownLives) drawLives();
+
+  const upsideDown = player.gravity < 0;
+  gravityBox.classList.toggle('up', upsideDown);
+  gravityLabel.textContent = upsideDown ? 'Gravity up' : 'Gravity down';
+
+  const underReach = player.isle === 'sky';
+  isleValue.textContent = underReach ? 'Halcyon Reach' : 'Loamfall';
+  isleValue.classList.toggle('sky', underReach);
+  isleBox.querySelector('.k').textContent = underReach ? 'You hang beneath' : 'You stand on';
+
+  [...hotbarRow.children].forEach((slot, index) => {
+    const count = player.inventory[HOTBAR[index]] ?? 0;
     slot.classList.toggle('sel', player.selected === index);
     slot.classList.toggle('empty', count === 0);
-    slot.querySelector('[data-count]').textContent = String(count);
+    if (shownCounts.get(index) !== count) {
+      slot.querySelector('[data-count]').textContent = String(count);
+      shownCounts.set(index, count);
+    }
   });
 }
 
 let toastTimer = 0;
-function toast(text, ms = 1700) {
-  toastEl.textContent = text;
-  toastEl.classList.add('show');
+function showToast(text, ms = 1700) {
+  toastText.textContent = text;
+  toastText.classList.add('show');
   clearTimeout(toastTimer);
-  toastTimer = window.setTimeout(() => toastEl.classList.remove('show'), ms);
+  toastTimer = window.setTimeout(() => toastText.classList.remove('show'), ms);
 }
 
-// ---- screens ------------------------------------------------------------------------------
+// ---- screens --------------------------------------------------------------------------------
 
-function overlayMarkup(kind) {
-  if (kind === 'title') {
-    return `<div class="card">
+function titleCard() {
+  return `<div class="card">
       <div class="kicker">A voxel sandscape in two worlds</div>
       <h1 class="title">Upfall<span class="line2">Isles</span></h1>
-      <p class="sub">Two islands float in the hollow: warm Loamfall below, upside-down Halcyon Reach above.
+      <p class="sub">Two isles float in the hollow: warm Loamfall below, upside-down Halcyon Reach above.
       Press <b>G</b> to turn gravity around and fall upward. Mine twelve sunstones from both isles' seams.</p>
       <div class="keys">
         <span class="key"><kbd>WASD</kbd> walk</span>
@@ -157,12 +176,14 @@ function overlayMarkup(kind) {
       <button class="cta" type="button">Step off the edge</button>
       <div class="hint">Click to begin · sound on</div>
     </div>`;
-  }
-  if (kind === 'paused') {
-    return `<div class="card">
+}
+
+function pausedCard() {
+  return `<div class="card">
       <div class="kicker">Held between the isles</div>
       <h2 class="big">Suspended</h2>
-      <p class="sub">Gravity waits on your word. ${player.sunstones} of ${SUNSTONE_GOAL} sunstones gathered, ${player.lives} ${player.lives === 1 ? 'life' : 'lives'} left.</p>
+      <p class="sub">Gravity waits on your word. ${player.sunstones} of ${SUNSTONE_GOAL} sunstones gathered,
+      ${player.lives} ${player.lives === 1 ? 'life' : 'lives'} left.</p>
       <div class="keys">
         <span class="key"><kbd>Esc</kbd> or <kbd>P</kbd> resume</span>
         <span class="key"><kbd>R</kbd> restart the run</span>
@@ -170,14 +191,16 @@ function overlayMarkup(kind) {
       </div>
       <button class="cta" type="button">Keep falling</button>
     </div>`;
-  }
-  if (kind === 'won') {
-    const time = Math.floor(game.time);
-    const stamp = `${String(Math.floor(time / 60)).padStart(2, '0')}:${String(time % 60).padStart(2, '0')}`;
-    return `<div class="card">
+}
+
+function wonCard() {
+  const seconds = Math.floor(game.time);
+  const stamp = `${String(Math.floor(seconds / 60)).padStart(2, '0')}:${String(seconds % 60).padStart(2, '0')}`;
+  return `<div class="card">
       <div class="kicker">Twelve seams reopened</div>
       <h2 class="big win">Both isles alight</h2>
-      <p class="sub">Every sunstone is out of the dark. Loamfall and the Reach burn amber and pearl, and the hollow finally has a floor of light.</p>
+      <p class="sub">Every sunstone is out of the dark. Loamfall and the Reach burn amber and pearl, and the
+      hollow finally has a floor of light.</p>
       <div class="stats-row">
         <div>Sunstones<b>${player.sunstones} / ${SUNSTONE_GOAL}</b></div>
         <div>Time<b>${stamp}</b></div>
@@ -186,11 +209,14 @@ function overlayMarkup(kind) {
       <button class="cta" type="button">Descend again</button>
       <div class="small">Press R for a fresh pair of isles</div>
     </div>`;
-  }
+}
+
+function lostCard() {
+  const reason = game.reason ? game.reason.replace(/^./, (c) => c.toUpperCase()) : 'You fell past the isles';
   return `<div class="card">
     <div class="kicker">The hollow keeps what falls</div>
     <h2 class="big lose">Lost to the hollow</h2>
-    <p class="sub">${game.reason ? game.reason.replace(/^./, (c) => c.toUpperCase()) : 'You fell past the isles'}. ${player.sunstones} of ${SUNSTONE_GOAL} sunstones were gathered before the fall.</p>
+    <p class="sub">${reason}. ${player.sunstones} of ${SUNSTONE_GOAL} sunstones were gathered before the fall.</p>
     <div class="stats-row">
       <div>Sunstones<b>${player.sunstones} / ${SUNSTONE_GOAL}</b></div>
       <div>Lives left<b>0</b></div>
@@ -208,19 +234,18 @@ function paintOverlay() {
     hud.classList.add('live');
     return;
   }
-  overlay.innerHTML = overlayMarkup(game.mode);
+  const cards = { title: titleCard, paused: pausedCard, won: wonCard, lost: lostCard };
+  overlay.innerHTML = (cards[game.mode] ?? lostCard)();
   overlay.className = game.mode === MODE.title ? 'open title-mode' : 'open';
   hud.classList.toggle('live', game.mode !== MODE.title);
-  const cta = overlay.querySelector('.cta');
-  cta?.addEventListener('click', (event) => {
+  overlay.querySelector('.cta')?.addEventListener('click', (event) => {
     event.stopPropagation();
-    if (game.mode === MODE.title) startRun(true);
-    else if (game.mode === MODE.paused) resume();
-    else startRun(true);
+    if (game.mode === MODE.paused) resumeRun();
+    else beginRun(true);
   });
 }
 
-function setMode(mode) {
+function enterMode(mode) {
   game.mode = mode;
   crosshair.style.display = mode === MODE.play ? '' : 'none';
   if (mode === MODE.won) {
@@ -231,78 +256,68 @@ function setMode(mode) {
       try {
         window.localStorage.setItem('upfall-best', String(game.time));
       } catch {
-        /* storage may be off; then the best lasts only this visit */
+        // storage refused: the best simply lasts this visit
       }
     }
   }
   if (mode === MODE.lost) audio.lose();
   if (mode === MODE.paused) document.exitPointerLock?.();
   paintOverlay();
-  updateHud();
+  refreshHud();
 }
 
-function lockPointer() {
+function grabPointer() {
   try {
-    // Chrome returns a promise here and rejects it when the document cannot take the lock (for
-    // example headless); catch it so a refusal stays out of the console.
+    // Chrome returns a promise and rejects it where the document cannot take the lock (headless, or
+    // a policy); catching it keeps a refusal out of the console.
     canvas.requestPointerLock?.()?.catch?.(() => {});
   } catch {
-    // Where pointer lock is refused, the game still looks around by dragging.
+    // Where pointer lock is refused the game still looks around by dragging.
   }
 }
 
-function startRun(fresh) {
+function beginRun(fresh) {
   audio.wake();
   if (fresh) {
-    // A new run reopens every seam, so a lost sunstone or a finished run never leaves the goal
-    // unreachable. Builds the player made stay standing.
+    // A new run reopens every seam, so a sunstone lost to the void can never make the goal
+    // unreachable. Blocks the player built stay where they were put.
     for (const gem of world.gems) world.set(gem.x, gem.y, gem.z, gem.kind);
     view.syncWorld(world);
     runner.restart();
     effects.screenFlash(0.3);
   }
   game.time = 0;
-  setMode(MODE.play);
-  updateHud();
-  lockPointer();
+  enterMode(MODE.play);
+  refreshHud();
+  grabPointer();
 }
 
-function resume() {
-  setMode(MODE.play);
-  lockPointer();
+function resumeRun() {
+  enterMode(MODE.play);
+  grabPointer();
 }
 
-// ---- play loop ----------------------------------------------------------------------------
+// ---- play loop ------------------------------------------------------------------------------
 
 let mineCooldown = 0;
 let placeCooldown = 0;
 let target = null;
 
+/** What the crosshair points at: the first block along the camera ray, within arm's reach. */
 function aim() {
   const origin = view.camera.position;
-  const dir = origin.clone().set(0, 0, -1).applyQuaternion(view.camera.quaternion);
-  const hit = world.raycast(origin, dir, CAMERA.distance + REACH + 4);
+  const direction = origin.clone().set(0, 0, -1).applyQuaternion(view.camera.quaternion);
+  const hit = world.raycast(origin, direction, CAMERA.distance + REACH + 4);
   if (!hit) return null;
-  const head = { x: player.x, y: player.y + PLAYER.height * 0.5, z: player.z };
-  const near = Math.hypot(hit.x + 0.5 - head.x, hit.y + 0.5 - head.y, hit.z + 0.5 - head.z);
-  if (near > REACH + 3.2) return null;
-  return hit;
+  const chest = { x: player.x, y: player.y + PLAYER.height * 0.5, z: player.z };
+  const gap = Math.hypot(hit.x + 0.5 - chest.x, hit.y + 0.5 - chest.y, hit.z + 0.5 - chest.z);
+  return gap > REACH + 3.2 ? null : hit;
 }
 
-function doMine() {
-  const hit = target;
-  if (!hit) return;
-  if (runner.mine(hit)) {
-    updateHud();
-    view.syncWorld(world);
-    target = aim();
-  }
-}
-
-function doPlace() {
+function editWith(action) {
   if (!target) return;
-  if (runner.place(target)) {
-    updateHud();
+  if (action(target)) {
+    refreshHud();
     view.syncWorld(world);
     target = aim();
   }
@@ -312,51 +327,50 @@ function handleActions(actions) {
   for (const action of actions) {
     if (action === 'flip' && game.mode === MODE.play) {
       runner.flip();
-      updateHud();
-    } else if (action === 'pause' && game.mode === MODE.play) {
-      setMode(MODE.paused);
-    } else if (action === 'pause' && game.mode === MODE.paused) {
-      resume();
+      refreshHud();
+    } else if (action === 'pause') {
+      if (game.mode === MODE.play) enterMode(MODE.paused);
+      else if (game.mode === MODE.paused) resumeRun();
     } else if (action === 'restart') {
-      if (game.mode !== MODE.title) startRun(true);
+      if (game.mode !== MODE.title) beginRun(true);
     } else if (action === 'mute') {
       audio.wake();
-      toast(audio.toggleMute() ? 'Sound muted' : 'Sound on', 1200);
+      showToast(audio.toggleMute() ? 'Sound muted' : 'Sound on', 1200);
     } else if (action === 'confirm') {
-      if (game.mode === MODE.title || game.mode === MODE.won || game.mode === MODE.lost) startRun(true);
-      else if (game.mode === MODE.paused) resume();
+      if (game.mode === MODE.paused) resumeRun();
+      else if (game.mode !== MODE.play) beginRun(true);
     } else if (action.startsWith('slot:')) {
       runner.select(Number(action.slice(5)));
-      updateHud();
+      refreshHud();
     }
   }
 }
 
-let last = performance.now();
-let acc = 0;
+let previous = performance.now();
+let accumulator = 0;
 
 function frame(now) {
   requestAnimationFrame(frame);
-  const dt = Math.min((now - last) / 1000, MAX_FRAME);
-  last = now;
+  const dt = Math.min((now - previous) / 1000, LONGEST_FRAME);
+  previous = now;
 
   handleActions(input.takeActions());
 
-  const wheel = input.takeWheel();
-  if (wheel !== 0 && game.mode === MODE.play) {
-    runner.select((player.selected + wheel + HOTBAR.length * 4) % HOTBAR.length);
-    updateHud();
+  const ticks = input.takeWheel();
+  if (ticks !== 0 && game.mode === MODE.play) {
     audio.wake();
+    runner.select((player.selected + ticks + HOTBAR.length * 4) % HOTBAR.length);
+    refreshHud();
     audio.ui();
   }
 
   if (game.mode === MODE.play) {
-    acc = Math.min(acc + dt, STEP * 6);
+    accumulator = Math.min(accumulator + dt, STEP * 6);
     mineCooldown -= dt;
     placeCooldown -= dt;
     const clicks = input.takeClicks();
-    while (acc >= STEP) {
-      acc -= STEP;
+    while (accumulator >= STEP) {
+      accumulator -= STEP;
       game.time += STEP;
       runner.step(STEP, { move: input.move(), jump: input.jump(), yaw: input.yaw });
     }
@@ -370,18 +384,18 @@ function frame(now) {
       crosshair.classList.remove('hit');
     }
     if ((clicks.mine || input.mineHeld) && mineCooldown <= 0) {
-      doMine();
+      editWith(runner.mine);
       mineCooldown = 0.2;
     }
     if (clicks.place && placeCooldown <= 0) {
-      doPlace();
+      editWith(runner.place);
       placeCooldown = 0.18;
     }
     view.draw(player, input.yaw, input.pitch, dt);
-    updateHud();
+    refreshHud();
   } else if (game.mode === MODE.title) {
-    titleDrift();
-    view.draw(player, titleYaw, 0.42, dt, { pos: titleCam.pos, target: titleTarget });
+    driftTitle();
+    view.draw(player, titleYaw, 0.42, dt, { pos: titleCam, target: { x: 0, y: 22, z: 0 } });
   } else {
     view.draw(player, input.yaw, input.pitch, dt);
   }
@@ -389,27 +403,27 @@ function frame(now) {
   effects.update(dt);
 }
 
-// The title screen slowly circles the pair of islands.
+// The title screen circles the pair of isles slowly, framing the hollow between them.
 let titleYaw = 0.6;
-const titleCam = { pos: { x: 0, y: 0, z: 0 } };
-const titleTarget = { x: 0, y: 22, z: 0 };
+const titleCam = { x: 0, y: 30, z: 0 };
 let titleClock = 0;
-function titleDrift() {
+
+function driftTitle() {
   titleClock += 0.0026;
-  const radius = 62;
   const angle = 0.9 + Math.sin(titleClock) * 0.55;
-  titleCam.pos.x = Math.sin(angle) * radius;
-  titleCam.pos.y = 30 + Math.sin(titleClock * 0.7) * 5;
-  titleCam.pos.z = Math.cos(angle) * radius;
-  titleTarget.y = 22;
+  const orbit = 62;
+  titleCam.x = Math.sin(angle) * orbit;
+  titleCam.y = 30 + Math.sin(titleClock * 0.7) * 5;
+  titleCam.z = Math.cos(angle) * orbit;
 }
 
-// ---- shots --------------------------------------------------------------------------------
+// ---- shots ----------------------------------------------------------------------------------
 
 function runShot(name) {
   document.body.classList.add('shot');
   const paintScene = stageShot(name, {
-    game, player, runner, world, view, effects, MODE, setMode, paintOverlay, updateHud, toast,
+    game, player, runner, world, view, effects, MODE, setMode: enterMode,
+    paintOverlay, updateHud: refreshHud, toast: showToast,
   });
   let painted = 0;
   const paint = () => {
@@ -421,27 +435,28 @@ function runShot(name) {
   requestAnimationFrame(paint);
 }
 
-buildHotbar();
+makeHotbar();
 overlay.addEventListener('click', () => {
-  if (game.mode === MODE.title) startRun(true);
+  if (game.mode === MODE.title) beginRun(true);
 });
 document.addEventListener('visibilitychange', () => {
-  if (document.hidden && game.mode === MODE.play) setMode(MODE.paused);
+  if (document.hidden && game.mode === MODE.play) enterMode(MODE.paused);
 });
 window.addEventListener('keydown', (event) => {
   if (event.code === 'Enter' && game.mode === MODE.play) document.exitPointerLock?.();
 });
 
-if (shotName) {
-  if (!SHOT_NAMES.includes(shotName)) console.warn(`unknown shot ${shotName}`);
-  runShot(SHOT_NAMES.includes(shotName) ? shotName : 'title');
+const recognized = shotName !== null && SHOT_NAMES.includes(shotName);
+if (shotName !== null && !recognized) console.warn(`unknown shot ${shotName}`);
+if (shotName !== null) {
+  runShot(recognized ? shotName : 'title');
 } else {
   paintOverlay();
-  updateHud();
+  refreshHud();
   requestAnimationFrame(frame);
 }
 
-// Handy from the console and for the headless smoke test.
+// Handy from the console, and what the headless smoke test reaches for.
 Object.assign(window, {
   renderer: view.renderer,
   scene: view.scene,

@@ -1,125 +1,131 @@
-// All sound is synthesized with WebAudio, so the page loads no audio file and makes no request. A
-// tone helper covers chimes and sweeps, filtered noise covers digging and footsteps, and a master
-// gain keeps a pile of simultaneous events from clipping. The context is created on the first
-// click or key press, as browsers require.
+// All sound is synthesized with WebAudio, so the page loads no audio file and makes no request.
+// Two voices cover everything: `chime` is an enveloped oscillator (optionally sweeping between two
+// pitches) and `grit` is band-passed white noise for digging, footfalls and wind. One master gain
+// keeps a pile of simultaneous events from clipping, and the context is only created on the first
+// click or key press because browsers refuse to start audio before a gesture.
 export function createAudio() {
+  const VOLUME = 0.44;
+
   let ctx = null;
   let master = null;
-  let noiseBuffer = null;
+  let noise = null;
   let muted = false;
 
   function ensure() {
     if (ctx) return ctx;
-    const Ctx = window.AudioContext || window.webkitAudioContext;
-    if (!Ctx) return null;
-    ctx = new Ctx();
+    const Ctor = window.AudioContext || window.webkitAudioContext;
+    if (!Ctor) return null;
+    ctx = new Ctor();
     master = ctx.createGain();
-    master.gain.value = 0.44;
+    master.gain.value = VOLUME;
     master.connect(ctx.destination);
-    const len = Math.floor(ctx.sampleRate * 1.2);
-    noiseBuffer = ctx.createBuffer(1, len, ctx.sampleRate);
-    const data = noiseBuffer.getChannelData(0);
-    for (let i = 0; i < len; i += 1) data[i] = Math.random() * 2 - 1;
+    // One and a bit seconds of white noise, shared by every grain sound.
+    const frames = Math.floor(ctx.sampleRate * 1.2);
+    noise = ctx.createBuffer(1, frames, ctx.sampleRate);
+    const data = noise.getChannelData(0);
+    for (let i = 0; i < frames; i += 1) data[i] = Math.random() * 2 - 1;
     return ctx;
   }
 
+  /** Called from the first gesture so a suspended context starts. */
   function wake() {
-    const c = ensure();
-    if (c && c.state === 'suspended') c.resume();
+    const live = ensure();
+    if (live && live.state === 'suspended') live.resume();
   }
 
-  /** One enveloped oscillator, optionally sweeping from freq to to. */
-  function tone({ freq, to = freq, dur = 0.18, type = 'sine', gain = 0.22, delay = 0, detune = 0 }) {
+  /** One enveloped oscillator, optionally gliding from `freq` to `to`. */
+  function chime({ freq, to = freq, dur = 0.18, type = 'sine', gain = 0.22, delay = 0 }) {
     if (!ctx || muted) return;
-    const t = ctx.currentTime + delay;
+    const start = ctx.currentTime + delay;
     const osc = ctx.createOscillator();
     const env = ctx.createGain();
     osc.type = type;
-    osc.frequency.setValueAtTime(freq, t);
-    if (to !== freq) osc.frequency.exponentialRampToValueAtTime(Math.max(20, to), t + dur);
-    if (detune) osc.detune.value = detune;
-    env.gain.setValueAtTime(0.0001, t);
-    env.gain.exponentialRampToValueAtTime(gain, t + 0.012);
-    env.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+    osc.frequency.setValueAtTime(freq, start);
+    if (to !== freq) osc.frequency.exponentialRampToValueAtTime(Math.max(20, to), start + dur);
+    env.gain.setValueAtTime(0.0001, start);
+    env.gain.exponentialRampToValueAtTime(gain, start + 0.012);
+    env.gain.exponentialRampToValueAtTime(0.0001, start + dur);
     osc.connect(env).connect(master);
-    osc.start(t);
-    osc.stop(t + dur + 0.05);
+    osc.start(start);
+    osc.stop(start + dur + 0.05);
   }
 
-  /** A bandpass sweep across the shared noise buffer: grit, thumps, wind. */
-  function noise({ dur = 0.12, freq = 700, q = 1.2, gain = 0.25, delay = 0, to = null }) {
-    if (!ctx || muted || !noiseBuffer) return;
-    const t = ctx.currentTime + delay;
+  /** A band-pass sweep through the shared noise buffer: grit, thumps, wind. */
+  function grit({ dur = 0.12, freq = 700, q = 1.2, gain = 0.25, delay = 0, to = null }) {
+    if (!ctx || muted || !noise) return;
+    const start = ctx.currentTime + delay;
     const src = ctx.createBufferSource();
-    src.buffer = noiseBuffer;
+    src.buffer = noise;
     src.loop = true;
-    const filter = ctx.createBiquadFilter();
-    filter.type = 'bandpass';
-    filter.frequency.setValueAtTime(freq, t);
-    filter.Q.value = q;
-    if (to) filter.frequency.exponentialRampToValueAtTime(to, t + dur);
+    const band = ctx.createBiquadFilter();
+    band.type = 'bandpass';
+    band.frequency.setValueAtTime(freq, start);
+    band.Q.value = q;
+    if (to) band.frequency.exponentialRampToValueAtTime(to, start + dur);
     const env = ctx.createGain();
-    env.gain.setValueAtTime(0.0001, t);
-    env.gain.exponentialRampToValueAtTime(gain, t + 0.012);
-    env.gain.exponentialRampToValueAtTime(0.0001, t + dur);
-    src.connect(filter).connect(env).connect(master);
-    src.start(t);
-    src.stop(t + dur + 0.05);
+    env.gain.setValueAtTime(0.0001, start);
+    env.gain.exponentialRampToValueAtTime(gain, start + 0.012);
+    env.gain.exponentialRampToValueAtTime(0.0001, start + dur);
+    src.connect(band).connect(env).connect(master);
+    src.start(start);
+    src.stop(start + dur + 0.05);
   }
 
   return {
     wake,
-    toggleMute() {
-      muted = !muted;
-      if (master) master.gain.value = muted ? 0 : 0.44;
-      return muted;
-    },
     get muted() {
       return muted;
     },
+    toggleMute() {
+      muted = !muted;
+      if (master) master.gain.value = muted ? 0 : VOLUME;
+      return muted;
+    },
     dig() {
-      noise({ dur: 0.09, freq: 520 + Math.random() * 260, q: 0.8, gain: 0.2 });
-      tone({ freq: 118, to: 74, dur: 0.09, type: 'triangle', gain: 0.16 });
+      grit({ dur: 0.09, freq: 520 + Math.random() * 260, q: 0.8, gain: 0.2 });
+      chime({ freq: 118, to: 74, dur: 0.09, type: 'triangle', gain: 0.16 });
     },
     place() {
-      tone({ freq: 210, to: 300, dur: 0.09, type: 'square', gain: 0.1 });
-      noise({ dur: 0.05, freq: 1500, q: 0.7, gain: 0.09 });
+      chime({ freq: 210, to: 300, dur: 0.09, type: 'square', gain: 0.1 });
+      grit({ dur: 0.05, freq: 1500, q: 0.7, gain: 0.09 });
     },
     jump() {
-      tone({ freq: 300, to: 520, dur: 0.14, type: 'triangle', gain: 0.1 });
+      chime({ freq: 300, to: 520, dur: 0.14, type: 'triangle', gain: 0.1 });
     },
     flip() {
-      // A long rising hiss with a sub-bass under it: the sound of falling the wrong way.
-      noise({ dur: 0.7, freq: 220, to: 2600, q: 0.5, gain: 0.16 });
-      tone({ freq: 96, to: 640, dur: 0.6, type: 'sine', gain: 0.18 });
-      tone({ freq: 1440, to: 480, dur: 0.5, type: 'triangle', gain: 0.07 });
+      // A long rising hiss over a sub-bass sweep: the sound of falling the wrong way.
+      grit({ dur: 0.7, freq: 220, to: 2600, q: 0.5, gain: 0.16 });
+      chime({ freq: 96, to: 640, dur: 0.6, type: 'sine', gain: 0.18 });
+      chime({ freq: 1440, to: 480, dur: 0.5, type: 'triangle', gain: 0.07 });
     },
     gem() {
-      tone({ freq: 880, dur: 0.5, type: 'sine', gain: 0.16 });
-      tone({ freq: 1320, dur: 0.55, type: 'sine', gain: 0.1, delay: 0.07 });
-      tone({ freq: 1760, dur: 0.6, type: 'triangle', gain: 0.06, delay: 0.14 });
+      chime({ freq: 880, dur: 0.5, type: 'sine', gain: 0.16 });
+      chime({ freq: 1320, dur: 0.55, type: 'sine', gain: 0.1, delay: 0.07 });
+      chime({ freq: 1760, dur: 0.6, type: 'triangle', gain: 0.06, delay: 0.14 });
     },
     hurt() {
-      tone({ freq: 220, to: 62, dur: 0.5, type: 'sawtooth', gain: 0.2 });
-      noise({ dur: 0.3, freq: 300, to: 90, q: 0.6, gain: 0.18 });
+      chime({ freq: 220, to: 62, dur: 0.5, type: 'sawtooth', gain: 0.2 });
+      grit({ dur: 0.3, freq: 300, to: 90, q: 0.6, gain: 0.18 });
     },
     land() {
-      noise({ dur: 0.12, freq: 180, q: 0.7, gain: 0.16 });
+      grit({ dur: 0.12, freq: 180, q: 0.7, gain: 0.16 });
     },
     step() {
-      noise({ dur: 0.06, freq: 320 + Math.random() * 120, q: 0.9, gain: 0.055 });
+      grit({ dur: 0.06, freq: 320 + Math.random() * 120, q: 0.9, gain: 0.055 });
     },
     ui() {
-      tone({ freq: 620, to: 760, dur: 0.07, type: 'triangle', gain: 0.08 });
+      chime({ freq: 620, to: 760, dur: 0.07, type: 'triangle', gain: 0.08 });
     },
     win() {
-      [523, 659, 784, 1046, 1318].forEach((f, i) => {
-        tone({ freq: f, dur: 0.5, type: 'triangle', gain: 0.13, delay: i * 0.12 });
-        tone({ freq: f * 2, dur: 0.35, type: 'sine', gain: 0.04, delay: i * 0.12 });
+      [523, 659, 784, 1046, 1318].forEach((freq, i) => {
+        chime({ freq, dur: 0.5, type: 'triangle', gain: 0.13, delay: i * 0.12 });
+        chime({ freq: freq * 2, dur: 0.35, type: 'sine', gain: 0.04, delay: i * 0.12 });
       });
     },
     lose() {
-      [392, 330, 262, 196].forEach((f, i) => tone({ freq: f, dur: 0.5, type: 'sawtooth', gain: 0.1, delay: i * 0.16 }));
+      [392, 330, 262, 196].forEach((freq, i) => {
+        chime({ freq, dur: 0.5, type: 'sawtooth', gain: 0.1, delay: i * 0.16 });
+      });
     },
   };
 }

@@ -1,0 +1,22 @@
+[
+  {
+    "name": "1-title.jpg",
+    "query": "?shot=title&seed=7",
+    "note": "The title card with Loamfall burning warm below and Halcyon Reach hanging upside down above"
+  },
+  {
+    "name": "2-upfall.jpg",
+    "query": "?shot=upfall&seed=7",
+    "note": "Gravity turned over: the delver stands on the underside of the Reach, a sunstone seam glowing nearby"
+  },
+  {
+    "name": "3-build.jpg",
+    "query": "?shot=build&seed=7",
+    "note": "A tower and a sky deck built outward from Loamfall over the hollow"
+  },
+  {
+    "name": "4-victory.jpg",
+    "query": "?shot=victory&seed=7",
+    "note": "The win card after all twelve sunstones are mined out of both isles"
+  }
+]

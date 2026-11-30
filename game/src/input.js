@@ -1,32 +1,53 @@
-// Keyboard and mouse folded into one object the loop reads. Movement is held keys; discrete
-// actions (flip, pause, restart, mute, slot picks) are queued presses so none is lost between
-// frames; the mouse looks either pointer-locked or by dragging with the middle button. Clicks and
-// wheel ticks are queued too, and consumed by the frame that handles them.
+// Keyboard and mouse folded into the one object the frame loop reads. Movement is held keys;
+// discrete moves (flip, pause, restart, mute, slot picks) are queued so a fast press is never lost
+// between frames. Looking around uses pointer lock when the browser grants it and a middle-button
+// drag when it does not; clicks and wheel ticks are queued as well, and only the frame that consumes
+// them clears them.
 export function createInput(canvas) {
   const held = new Set();
-  const queued = new Set();
+  const pending = new Set();
+
   let yaw = 0.5;
   let pitch = 0.34;
   let dragging = false;
+  let locked = false;
   let mineQueued = false;
   let placeQueued = false;
-  let mineHeld = false;
-  let wheel = 0;
-  let locked = false;
+  let mineDown = false;
+  let wheelTicks = 0;
 
   const axis = (positive, negative) => (held.has(positive) ? 1 : 0) - (held.has(negative) ? 1 : 0);
 
+  function requestLock() {
+    if (locked) return;
+    try {
+      // Recent Chrome returns a promise and rejects it where the document cannot take the lock
+      // (headless, or a policy); swallowing that keeps the console clean.
+      canvas.requestPointerLock?.()?.catch?.(() => {});
+    } catch {
+      // Pointer lock is a convenience here; dragging still looks around.
+    }
+  }
+
   function onKeyDown(event) {
     const code = event.code;
-    if (['Space', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(code)) event.preventDefault();
+    if (code === 'Space' || code.startsWith('Arrow')) event.preventDefault();
     if (event.repeat) return;
     held.add(code);
-    if (code === 'KeyG') queued.add('flip');
-    if (code === 'Escape' || code === 'KeyP') queued.add('pause');
-    if (code === 'Enter' || code === 'Space') queued.add('confirm');
-    if (code === 'KeyM') queued.add('mute');
-    if (code === 'KeyR') queued.add('restart');
-    if (/^Digit[1-7]$/.test(code)) queued.add(`slot:${Number(code.slice(5)) - 1}`);
+    if (/^Digit[1-7]$/.test(code)) {
+      pending.add(`slot:${Number(code.slice(5)) - 1}`);
+      return;
+    }
+    const command = {
+      KeyG: 'flip',
+      Escape: 'pause',
+      KeyP: 'pause',
+      Enter: 'confirm',
+      Space: 'confirm',
+      KeyM: 'mute',
+      KeyR: 'restart',
+    }[code];
+    if (command) pending.add(command);
   }
 
   function onKeyUp(event) {
@@ -41,60 +62,51 @@ export function createInput(canvas) {
 
   function onMouseDown(event) {
     if (event.button === 0) {
-      mineHeld = true;
-      // Queue the swing first: a refused pointer lock (headless, or a browser policy) must never
-      // eat the click the player just made.
+      mineDown = true;
+      // Queue the swing before asking for the lock: a refused lock must not eat the click.
       mineQueued = true;
-      if (!locked) {
-        try {
-          // Recent Chrome returns a promise and rejects it when the document is not focused
-          // (headless, or a policy); swallowing it keeps a refused lock out of the console.
-          canvas.requestPointerLock?.()?.catch?.(() => {});
-        } catch {
-          // Pointer lock is a convenience; dragging still looks around.
-        }
-      }
+      requestLock();
+    } else if (event.button === 2) {
+      placeQueued = true;
+    } else if (event.button === 1) {
+      dragging = true;
     }
-    if (event.button === 2) placeQueued = true;
-    if (event.button === 1) dragging = true;
   }
 
   function onMouseUp(event) {
-    if (event.button === 0) mineHeld = false;
+    if (event.button === 0) mineDown = false;
     if (event.button === 1) dragging = false;
   }
 
   function onWheel(event) {
     event.preventDefault();
-    wheel += Math.sign(event.deltaY);
+    wheelTicks += Math.sign(event.deltaY);
   }
 
-  function onContext(event) {
-    event.preventDefault();
-  }
-
-  function onLockChange() {
+  const onContextMenu = (event) => event.preventDefault();
+  const onLockChange = () => {
     locked = document.pointerLockElement === canvas;
-  }
+  };
+  const onBlur = () => held.clear();
 
   window.addEventListener('keydown', onKeyDown);
   window.addEventListener('keyup', onKeyUp);
   window.addEventListener('mousemove', onMouseMove);
-  canvas.addEventListener('mousedown', onMouseDown);
   window.addEventListener('mouseup', onMouseUp);
+  window.addEventListener('blur', onBlur);
+  canvas.addEventListener('mousedown', onMouseDown);
   canvas.addEventListener('wheel', onWheel, { passive: false });
-  canvas.addEventListener('contextmenu', onContext);
+  canvas.addEventListener('contextmenu', onContextMenu);
   document.addEventListener('pointerlockchange', onLockChange);
-  window.addEventListener('blur', () => held.clear());
 
   return {
+    held,
     move() {
       return {
         x: axis('KeyD', 'KeyA') + axis('ArrowRight', 'ArrowLeft'),
         z: axis('KeyW', 'KeyS') + axis('ArrowUp', 'ArrowDown'),
       };
     },
-    held,
     get yaw() {
       return yaw;
     },
@@ -109,8 +121,8 @@ export function createInput(canvas) {
       return held.has('Space');
     },
     takeActions() {
-      const actions = new Set(queued);
-      queued.clear();
+      const actions = new Set(pending);
+      pending.clear();
       return actions;
     },
     takeClicks() {
@@ -120,12 +132,12 @@ export function createInput(canvas) {
       return clicks;
     },
     get mineHeld() {
-      return mineHeld;
+      return mineDown;
     },
     takeWheel() {
-      const value = wheel;
-      wheel = 0;
-      return value;
+      const ticks = wheelTicks;
+      wheelTicks = 0;
+      return ticks;
     },
     get locked() {
       return locked;
@@ -135,6 +147,7 @@ export function createInput(canvas) {
       window.removeEventListener('keyup', onKeyUp);
       window.removeEventListener('mousemove', onMouseMove);
       window.removeEventListener('mouseup', onMouseUp);
+      window.removeEventListener('blur', onBlur);
       document.removeEventListener('pointerlockchange', onLockChange);
     },
   };
