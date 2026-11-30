@@ -1,6 +1,7 @@
-// Every tunable number and the block library: the two islands' palettes, how fast the delver
-// moves under either gravity, and the colours the HUD reads. Block ids are the world's alphabet;
-// a block's colour is multiplied per face so a merged mesh still reads as separate cubes.
+// Every number the game is tuned by, plus the block library. Block ids are the world's alphabet:
+// the mesher reads a cell's id to pick its colour, mining reads it to decide gem or ordinary rock,
+// and the two islands draw from separate palettes so the warm floor and the cold ceiling read apart.
+// Colours are multiplied per face by a shade, so a merged island mesh still reads as separate cubes.
 
 export const STEP = 1 / 60;
 export const REACH = 7;
@@ -17,13 +18,14 @@ export const SUNSTONE_GOAL = 12;
 export const VOID_LOW = -16;
 export const VOID_HIGH = 70;
 
+// Loamfall is the warm island you start on; Halcyon Reach hangs above it upside down.
 export const ISLANDS = {
   ground: { name: 'Loamfall', center: [0, 0], radius: 19, top: 9, gems: 8, tone: 'warm' },
   sky: { name: 'Halcyon Reach', center: [2, -2], radius: 14, underside: 34, gems: 8, tone: 'cool' },
 };
 
-// id, name, colour, and which island it belongs to. Gem ids are separate so mining can tell
-// a sunstone block from ordinary rock without looking at a separate map.
+// id, key, display name, base colour, solidity, whether the player may carry it, and which island
+// it belongs to (or gem kind for a sunstone seam).
 export const BLOCKS = [
   { id: 0, key: 'air', name: 'Air', color: 0x000000, solid: false, placeable: false },
   { id: 1, key: 'fernmoss', name: 'Fernmoss', color: 0x7fc24b, solid: true, placeable: true, island: 'ground' },
@@ -41,9 +43,10 @@ export const BLOCKS = [
 export const BLOCK_BY_ID = new Map(BLOCKS.map((b) => [b.id, b]));
 export const BLOCK_BY_KEY = new Map(BLOCKS.map((b) => [b.key, b]));
 
+// Seven carryable blocks, one key each, in hotbar order.
 export const HOTBAR = ['fernmoss', 'claystone', 'slate', 'chalk', 'skystone', 'cloudclay', 'glowmoss'];
 
-/** Gem block id for an island, and the two gem colours the effects use. */
+// Which block id a seam takes on each island, and the two colours the effects and markers use.
 export const GEM_BLOCK = { ground: 5, sky: 9 };
 export const GEM_TINT = {
   ground: { core: 0xffb15e, glow: 0xff7a3d, name: 'emberseam' },

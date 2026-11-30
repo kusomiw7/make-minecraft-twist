@@ -1,36 +1,39 @@
-// Feedback that is not the world: a pooled instanced burst of little cubes when a block breaks,
-// a soft additive sprite puff, and a screen flash for damage and for the gravity flip. The pool is
-// fixed, so a long session never allocates a new mesh per hit.
+// Feedback that is not the world: a pooled instanced burst of tiny cubes when a block breaks or
+// is set, and a soft full-screen flash for damage and the gravity flip. The pool is fixed, so a
+// long session allocates no new mesh per hit.
 import * as THREE from 'three';
 
 const MAX = 160;
 
 export function createEffects(scene) {
-  const geo = new THREE.BoxGeometry(0.16, 0.16, 0.16);
-  const mat = new THREE.MeshBasicMaterial({ toneMapped: false });
-  const mesh = new THREE.InstancedMesh(geo, mat, MAX);
+  const geometry = new THREE.BoxGeometry(0.16, 0.16, 0.16);
+  const material = new THREE.MeshBasicMaterial({ toneMapped: false });
+  const mesh = new THREE.InstancedMesh(geometry, material, MAX);
   mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
   mesh.frustumCulled = false;
-  const zero = new THREE.Matrix4().makeScale(0, 0, 0);
+  const hidden = new THREE.Matrix4().makeScale(0, 0, 0);
   for (let i = 0; i < MAX; i += 1) {
-    mesh.setMatrixAt(i, zero);
+    mesh.setMatrixAt(i, hidden);
     mesh.setColorAt(i, new THREE.Color(0xffffff));
   }
   scene.add(mesh);
 
   const parts = [];
-  for (let i = 0; i < MAX; i += 1) parts.push({ live: false, x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, life: 0, max: 1, size: 1 });
+  for (let i = 0; i < MAX; i += 1) {
+    parts.push({ live: false, x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, life: 0, max: 1, size: 1 });
+  }
   let next = 0;
   const dummy = new THREE.Object3D();
-  const color = new THREE.Color();
+  const tint = new THREE.Color();
 
   const flash = document.getElementById('flash');
   let flashTimer = 0;
 
   function burst(x, y, z, hex, count = 16, force = 4.6) {
-    color.setHex(hex);
+    tint.setHex(hex);
     for (let n = 0; n < count; n += 1) {
-      const p = parts[next];
+      const index = next;
+      const p = parts[index];
       next = (next + 1) % MAX;
       p.live = true;
       p.x = x + (Math.random() - 0.5) * 0.7;
@@ -42,8 +45,7 @@ export function createEffects(scene) {
       p.life = 0.5 + Math.random() * 0.55;
       p.max = p.life;
       p.size = 0.55 + Math.random() * 0.8;
-      p.hex = hex;
-      mesh.setColorAt(parts.indexOf(p), color);
+      mesh.setColorAt(index, tint);
     }
     mesh.instanceColor.needsUpdate = true;
   }
@@ -56,15 +58,15 @@ export function createEffects(scene) {
   }
 
   function update(dt) {
-    let dirty = false;
+    let moved = false;
     for (let i = 0; i < MAX; i += 1) {
       const p = parts[i];
       if (!p.live) continue;
-      dirty = true;
+      moved = true;
       p.life -= dt;
       if (p.life <= 0) {
         p.live = false;
-        mesh.setMatrixAt(i, zero);
+        mesh.setMatrixAt(i, hidden);
         continue;
       }
       p.vy -= 19 * dt;
@@ -80,7 +82,7 @@ export function createEffects(scene) {
       dummy.updateMatrix();
       mesh.setMatrixAt(i, dummy.matrix);
     }
-    if (dirty) mesh.instanceMatrix.needsUpdate = true;
+    if (moved) mesh.instanceMatrix.needsUpdate = true;
     if (flashTimer > 0) {
       flashTimer -= dt;
       if (flashTimer <= 0 && flash) flash.style.opacity = '0';

@@ -1,10 +1,10 @@
-// The player: an axis-aligned body that walks, jumps, mines and builds, with gravity as a signed
-// number so flipping it is one multiply. Gravity +1 pulls down, -1 pulls up; jumping always pushes
-// against gravity. Falling into the hollow below or above costs a life and puts you back on
-// Loamfall, and twelve sunstones end the run.
+// The delver: an axis-aligned body that walks, jumps, mines and builds. Gravity is a signed
+// number, +1 pulling down and -1 pulling up, so the signature move is one multiply: jump always
+// pushes against gravity, falling is always along it. A fall out of the hollow costs a life and
+// returns you to Loamfall; twelve sunstones end the run.
 import {
-  AIR_CONTROL, FLIP_COOLDOWN, GRAVITY, HOTBAR, ISLANDS, JUMP_SPEED, MOVE_SPEED, PLAYER,
-  REACH, START_LIVES, STEP, SUNSTONE_GOAL, TERMINAL_SPEED, VOID_HIGH, VOID_LOW, BLOCK_BY_KEY, BLOCK_BY_ID,
+  AIR_CONTROL, BLOCK_BY_ID, BLOCK_BY_KEY, FLIP_COOLDOWN, GRAVITY, HOTBAR, JUMP_SPEED, MOVE_SPEED,
+  PLAYER, START_LIVES, SUNSTONE_GOAL, TERMINAL_SPEED, VOID_HIGH, VOID_LOW,
 } from './config.js';
 
 const HALF = PLAYER.half;
@@ -36,7 +36,7 @@ export function createPlayer(world, hooks = {}) {
     peakY: world.spawnGround.y,
   };
 
-  /** Is any solid block overlapping the body at (x, y, z)? y is the feet. */
+  /** Does the body at (x, y, z), y being the feet, overlap any solid cell? */
   function collides(x, y, z) {
     const x0 = Math.floor(x - HALF + 1e-4);
     const x1 = Math.floor(x + HALF - 1e-4);
@@ -54,11 +54,11 @@ export function createPlayer(world, hooks = {}) {
     return false;
   }
 
-  function groundedProbe() {
+  function touchingGround() {
     return collides(player.x, player.y - player.gravity * 0.07, player.z);
   }
 
-  /** 0..1 of the way a vertical move can go before it meets a block. */
+  /** Fraction of a vertical move (0..1) that can happen before the body meets a block. */
   function sweepVertical(from, delta) {
     if (!collides(player.x, from + delta, player.z)) return 1;
     let lo = 0;
@@ -72,8 +72,7 @@ export function createPlayer(world, hooks = {}) {
   }
 
   function refreshIsland() {
-    if (player.y > 21) player.isle = 'sky';
-    else player.isle = 'ground';
+    player.isle = player.y > 21 ? 'sky' : 'ground';
   }
 
   function respawn() {
@@ -92,7 +91,7 @@ export function createPlayer(world, hooks = {}) {
     hooks.onRespawn?.();
   }
 
-  /** Lose one life; at zero the run ends, otherwise come back on Loamfall. */
+  /** Spend a life; at zero the run is over, otherwise come back on Loamfall. */
   function loseLife(reason) {
     if (player.invulnerable > 0 || player.respawning > 0) return;
     player.lives -= 1;
@@ -105,11 +104,10 @@ export function createPlayer(world, hooks = {}) {
     respawn();
   }
 
-  /** Flip gravity in place: the signature move. */
+  /** Turn gravity around where you stand: a shove along the new pull makes it read at once. */
   function flip() {
     if (player.flipCooldown > 0) return false;
     player.gravity *= -1;
-    // A small shove in the new pull direction, so the flip reads at once.
     player.vy = -player.gravity * 2.2;
     player.grounded = false;
     player.flipCooldown = FLIP_COOLDOWN;
@@ -123,7 +121,7 @@ export function createPlayer(world, hooks = {}) {
     player.inventory[key] = Math.min(99, (player.inventory[key] ?? 0) + 1);
   }
 
-  /** Break the block the crosshair found. Gems become sunstones; everything else goes in the bag. */
+  /** Break the block under the crosshair. A seam is a sunstone; everything else goes in the bag. */
   function mine(hit) {
     if (!hit) return null;
     const data = BLOCK_BY_ID.get(world.get(hit.x, hit.y, hit.z));
@@ -141,7 +139,7 @@ export function createPlayer(world, hooks = {}) {
     return data;
   }
 
-  /** Place the selected block against the face the crosshair found, if it would not trap the body. */
+  /** Set the selected block against the face the crosshair found, refusing to bury the player. */
   function place(hit) {
     if (!hit) return false;
     const key = HOTBAR[player.selected];
@@ -156,7 +154,6 @@ export function createPlayer(world, hooks = {}) {
     const z = hit.z + hit.normal[2];
     if (world.isSolid(x, y, z)) return false;
     world.set(x, y, z, data.id);
-    // Refuse a placement that would swallow the delver: undo rather than suffocate.
     if (collides(player.x, player.y, player.z)) {
       world.set(x, y, z, 0);
       return false;
@@ -173,13 +170,14 @@ export function createPlayer(world, hooks = {}) {
     player.invulnerable = Math.max(0, player.invulnerable - dt);
     player.respawning = Math.max(0, player.respawning - dt);
 
+    // Movement is relative to the camera's yaw, held keys folded into a unit-ish direction.
     const yaw = controls.yaw ?? 0;
     const fwdX = -Math.sin(yaw);
     const fwdZ = -Math.cos(yaw);
     const rightX = -fwdZ;
     const rightZ = fwdX;
-    let ix = (controls.move?.x ?? 0);
-    let iz = (controls.move?.z ?? 0);
+    let ix = controls.move?.x ?? 0;
+    let iz = controls.move?.z ?? 0;
     const mag = Math.hypot(ix, iz);
     if (mag > 1) {
       ix /= mag;
@@ -196,7 +194,7 @@ export function createPlayer(world, hooks = {}) {
     if (speed > 0.35) player.facing = Math.atan2(player.vx, player.vz);
 
     if (controls.jump && player.grounded) {
-      // Jumping pushes against gravity: +y when gravity pulls down, -y when it pulls up.
+      // Jumping pushes against gravity: upward when it pulls down, downward when it pulls up.
       player.vy = JUMP_SPEED * player.gravity;
       player.grounded = false;
       hooks.onJump?.();
@@ -205,7 +203,7 @@ export function createPlayer(world, hooks = {}) {
     player.vy -= GRAVITY * player.gravity * dt;
     player.vy = Math.max(-TERMINAL_SPEED, Math.min(TERMINAL_SPEED, player.vy));
 
-    // Horizontal movement, with a one-block step up when walking into a low ledge.
+    // Horizontal moves, each with a one-block step up over a low ledge.
     const dx = player.vx * dt;
     if (!collides(player.x + dx, player.y, player.z)) {
       player.x += dx;
@@ -225,7 +223,7 @@ export function createPlayer(world, hooks = {}) {
       player.vz = 0;
     }
 
-    // Vertical movement: sweep the body to contact rather than stepping past it, then land.
+    // Vertical move swept to contact rather than stepped past it, then land.
     const dy = player.vy * dt;
     const wasAirborne = !player.grounded;
     const fallBefore = player.vy;
@@ -233,7 +231,6 @@ export function createPlayer(world, hooks = {}) {
       const amount = sweepVertical(player.y, dy);
       player.y += dy * amount;
       if (amount < 1) {
-        // Moving with gravity (+y when it pulls up, -y when it pulls down) is a landing.
         const landing = Math.sign(dy) === -player.gravity;
         player.vy = 0;
         player.grounded = landing;
@@ -243,13 +240,13 @@ export function createPlayer(world, hooks = {}) {
       }
     }
 
-    if (!player.grounded && groundedProbe() && player.vy * player.gravity >= 0) {
+    if (!player.grounded && touchingGround() && player.vy * player.gravity >= 0) {
       player.grounded = true;
       player.vy = 0;
     }
     if (player.grounded && player.vy * player.gravity > 0) player.vy = 0;
 
-    // Footsteps and the run bob.
+    // Footsteps and the walk bob timer.
     if (player.moving) {
       player.walkTime += dt * Math.min(1.8, 0.5 + speed / MOVE_SPEED);
       player.stepTimer -= dt;
@@ -263,18 +260,15 @@ export function createPlayer(world, hooks = {}) {
 
     refreshIsland();
 
-    // The hollow: past the bottom of Loamfall or the top of the Reach, a fall into nothing.
-    // The flag is set after the loss so the same guard cannot swallow the life it just took.
+    // The hollow: below Loamfall or above the Reach is a fall into nothing. The guard goes after
+    // the loss so a fresh respawn cannot be swallowed twice in one frame.
     if (!player.respawning && (player.y < VOID_LOW || player.y > VOID_HIGH)) {
       loseLife(player.y < VOID_LOW ? 'fell into the underdark' : 'drifted past the high veil');
       player.respawning = 0.5;
-      return;
     }
-    void ISLANDS;
-    void STEP;
   }
 
-  /** Put the run back to its start: three lives, no sunstones, the ground island, gravity down. */
+  /** Back to the start of a run: three lives, no sunstones, gravity down, on Loamfall. */
   function restart() {
     player.lives = START_LIVES;
     player.sunstones = 0;
@@ -287,5 +281,17 @@ export function createPlayer(world, hooks = {}) {
     respawn();
   }
 
-  return { player, step, flip, mine, place, restart, loseLife, collides, select: (index) => { player.selected = index; } };
+  return {
+    player,
+    step,
+    flip,
+    mine,
+    place,
+    restart,
+    loseLife,
+    collides,
+    select: (index) => {
+      player.selected = index;
+    },
+  };
 }

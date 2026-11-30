@@ -1,15 +1,16 @@
-// Boot and the one loop. Title, play, paused, won, lost. Fixed 1/60 s simulation beats, so physics
-// is stable while rendering runs at whatever the display does. The HUD is DOM, the world is one
-// merged three.js mesh, and every state change goes through setMode so audio, overlay and HUD never
-// disagree. ?shot=title|upfall|build|victory paints a staged scene for the screenshots.
+// Boot and the single animation loop: title, play, paused, won, lost. Simulation runs in fixed
+// 1/60 s beats so physics is stable whatever the display does; the HUD is DOM, the world is one
+// merged three.js mesh, and every state change goes through setMode so audio, overlay and HUD
+// never disagree. ?shot=title|upfall|build|victory stages a screenshot scene and sets
+// window.__shotReady when it has painted.
 import { BLOCK_BY_KEY, CAMERA, HOTBAR, PLAYER, REACH, START_LIVES, SUNSTONE_GOAL } from './config.js';
 import { createAudio } from './audio.js';
 import { createEffects } from './effects.js';
 import { createInput } from './input.js';
 import { createPlayer } from './player.js';
 import { createRenderer } from './render.js';
-import { createWorld, createRandom } from './world.js';
-import { stageShot, SHOT_NAMES } from './shots.js';
+import { createRandom, createWorld } from './world.js';
+import { SHOT_NAMES, stageShot } from './shots.js';
 
 const STEP = 1 / 60;
 const MAX_FRAME = 0.2;
@@ -39,14 +40,7 @@ const effects = createEffects(view.scene);
 const input = createInput(canvas);
 
 const MODE = { title: 'title', play: 'play', paused: 'paused', won: 'won', lost: 'lost' };
-const game = {
-  mode: MODE.title,
-  time: 0,
-  started: false,
-  reason: '',
-  shots: 0,
-  best: 0,
-};
+const game = { mode: MODE.title, time: 0, started: false, reason: '', shots: 0, best: 0 };
 try {
   game.best = Number.parseFloat(window.localStorage.getItem('upfall-best') ?? '0') || 0;
 } catch {
@@ -93,9 +87,7 @@ const runner = createPlayer(world, {
     game.reason = reason;
     setMode(MODE.lost);
   },
-  onWin: () => {
-    setMode(MODE.won);
-  },
+  onWin: () => setMode(MODE.won),
 });
 const player = runner.player;
 
@@ -103,14 +95,14 @@ const player = runner.player;
 
 function buildHotbar() {
   hotbarEl.innerHTML = '';
-  HOTBAR.forEach((key, index) => {
+  for (const [index, key] of HOTBAR.entries()) {
     const data = BLOCK_BY_KEY.get(key);
     const slot = document.createElement('div');
     slot.className = 'slot';
     slot.dataset.index = String(index);
     slot.innerHTML = `<span class="num">${index + 1}</span><span class="swatch" style="background:#${data.color.toString(16).padStart(6, '0')}"></span><span class="count" data-count>0</span>`;
     hotbarEl.appendChild(slot);
-  });
+  }
 }
 
 function updateHud() {
@@ -234,13 +226,12 @@ function setMode(mode) {
   if (mode === MODE.won) {
     audio.win();
     game.shots += 1;
-    const score = game.time;
-    if (!game.best || score < game.best) {
-      game.best = score;
+    if (!game.best || game.time < game.best) {
+      game.best = game.time;
       try {
-        window.localStorage.setItem('upfall-best', String(score));
+        window.localStorage.setItem('upfall-best', String(game.time));
       } catch {
-        /* storage can be off; the best is then only for this visit */
+        /* storage may be off; then the best lasts only this visit */
       }
     }
   }
@@ -252,9 +243,11 @@ function setMode(mode) {
 
 function lockPointer() {
   try {
-    canvas.requestPointerLock?.();
+    // Chrome returns a promise here and rejects it when the document cannot take the lock (for
+    // example headless); catch it so a refusal stays out of the console.
+    canvas.requestPointerLock?.()?.catch?.(() => {});
   } catch {
-    // The game plays with drag-to-look where pointer lock is refused.
+    // Where pointer lock is refused, the game still looks around by dragging.
   }
 }
 
@@ -287,7 +280,7 @@ let target = null;
 
 function aim() {
   const origin = view.camera.position;
-  const dir = new (origin.constructor)(0, 0, -1).applyQuaternion(view.camera.quaternion);
+  const dir = origin.clone().set(0, 0, -1).applyQuaternion(view.camera.quaternion);
   const hit = world.raycast(origin, dir, CAMERA.distance + REACH + 4);
   if (!hit) return null;
   const head = { x: player.x, y: player.y + PLAYER.height * 0.5, z: player.z };
@@ -299,8 +292,7 @@ function aim() {
 function doMine() {
   const hit = target;
   if (!hit) return;
-  const broken = runner.mine(hit);
-  if (broken) {
+  if (runner.mine(hit)) {
     updateHud();
     view.syncWorld(world);
     target = aim();
@@ -321,18 +313,18 @@ function handleActions(actions) {
     if (action === 'flip' && game.mode === MODE.play) {
       runner.flip();
       updateHud();
-    } else if (action === 'pause' && game.mode === MODE.play) setMode(MODE.paused);
-    else if (action === 'pause' && game.mode === MODE.paused) resume();
-    else if (action === 'restart') {
-      if (game.mode === MODE.play || game.mode === MODE.paused) startRun(true);
-      else if (game.mode === MODE.won || game.mode === MODE.lost) startRun(true);
+    } else if (action === 'pause' && game.mode === MODE.play) {
+      setMode(MODE.paused);
+    } else if (action === 'pause' && game.mode === MODE.paused) {
+      resume();
+    } else if (action === 'restart') {
+      if (game.mode !== MODE.title) startRun(true);
     } else if (action === 'mute') {
       audio.wake();
       toast(audio.toggleMute() ? 'Sound muted' : 'Sound on', 1200);
     } else if (action === 'confirm') {
-      if (game.mode === MODE.title) startRun(true);
+      if (game.mode === MODE.title || game.mode === MODE.won || game.mode === MODE.lost) startRun(true);
       else if (game.mode === MODE.paused) resume();
-      else if (game.mode === MODE.won || game.mode === MODE.lost) startRun(true);
     } else if (action.startsWith('slot:')) {
       runner.select(Number(action.slice(5)));
       updateHud();
@@ -342,15 +334,14 @@ function handleActions(actions) {
 
 let last = performance.now();
 let acc = 0;
-let frameTick = 0;
 
 function frame(now) {
   requestAnimationFrame(frame);
   const dt = Math.min((now - last) / 1000, MAX_FRAME);
   last = now;
-  frameTick += 1;
 
   handleActions(input.takeActions());
+
   const wheel = input.takeWheel();
   if (wheel !== 0 && game.mode === MODE.play) {
     runner.select((player.selected + wheel + HOTBAR.length * 4) % HOTBAR.length);
@@ -378,11 +369,9 @@ function frame(now) {
       view.highlight.visible = false;
       crosshair.classList.remove('hit');
     }
-    if (clicks.mine || (input.mineHeld && mineCooldown <= 0)) {
-      if (mineCooldown <= 0) {
-        doMine();
-        mineCooldown = 0.2;
-      }
+    if ((clicks.mine || input.mineHeld) && mineCooldown <= 0) {
+      doMine();
+      mineCooldown = 0.2;
     }
     if (clicks.place && placeCooldown <= 0) {
       doPlace();
@@ -391,7 +380,7 @@ function frame(now) {
     view.draw(player, input.yaw, input.pitch, dt);
     updateHud();
   } else if (game.mode === MODE.title) {
-    titleDrift(now);
+    titleDrift();
     view.draw(player, titleYaw, 0.42, dt, { pos: titleCam.pos, target: titleTarget });
   } else {
     view.draw(player, input.yaw, input.pitch, dt);
@@ -407,11 +396,11 @@ const titleTarget = { x: 0, y: 22, z: 0 };
 let titleClock = 0;
 function titleDrift() {
   titleClock += 0.0026;
-  const r = 62;
+  const radius = 62;
   const angle = 0.9 + Math.sin(titleClock) * 0.55;
-  titleCam.pos.x = Math.sin(angle) * r;
+  titleCam.pos.x = Math.sin(angle) * radius;
   titleCam.pos.y = 30 + Math.sin(titleClock * 0.7) * 5;
-  titleCam.pos.z = Math.cos(angle) * r;
+  titleCam.pos.z = Math.cos(angle) * radius;
   titleTarget.y = 22;
 }
 
@@ -435,9 +424,6 @@ function runShot(name) {
 buildHotbar();
 overlay.addEventListener('click', () => {
   if (game.mode === MODE.title) startRun(true);
-  else if (game.mode === MODE.paused || game.mode === MODE.won || game.mode === MODE.lost) {
-    /* the button is the target; the backdrop does nothing */
-  }
 });
 document.addEventListener('visibilitychange', () => {
   if (document.hidden && game.mode === MODE.play) setMode(MODE.paused);
@@ -455,5 +441,10 @@ if (shotName) {
   requestAnimationFrame(frame);
 }
 
-// For the headless smoke test and the browser console.
-Object.assign(window, { renderer: view.renderer, scene: view.scene, camera: view.camera, game: { player, world, state: game, runner, input } });
+// Handy from the console and for the headless smoke test.
+Object.assign(window, {
+  renderer: view.renderer,
+  scene: view.scene,
+  camera: view.camera,
+  game: { player, world, state: game, runner, input },
+});

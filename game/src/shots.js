@@ -1,12 +1,11 @@
-// The four screenshot scenes, each a real state of the real game: title over the two islands,
-// the delver hanging under Halcyon Reach with gravity reversed, a bridge built outward from
-// Loamfall, and the win screen after all twelve sunstones. No image trickery: the same meshes,
-// lights, HUD and overlays the player sees are staged here and painted by the normal renderer.
+// The four screenshot scenes, each a real state of the real game rather than a painted mock: the
+// title over the two isles, the delver hanging under Halcyon Reach with gravity reversed, a tower
+// built outward from Loamfall, and the win card after the last sunstone. The same meshes, lights,
+// HUD and overlays the player sees are staged here and painted by the normal renderer.
 export const SHOT_NAMES = ['title', 'upfall', 'build', 'victory'];
 
-function removeGems(world, count) {
-  const taken = world.gems.slice(0, count);
-  for (const gem of taken) world.set(gem.x, gem.y, gem.z, 0);
+function takeGems(world, count) {
+  for (const gem of world.gems.slice(0, count)) world.set(gem.x, gem.y, gem.z, 0);
 }
 
 function fillBag(player, bag) {
@@ -17,8 +16,8 @@ export function stageShot(name, ctx) {
   const { game, player, world, view, effects, MODE, setMode, updateHud, toast } = ctx;
 
   if (name === 'title') {
-    // A hero stands on Loamfall's rim and looks up at the Reach, the two islands layered
-    // under the title card rather than a map view of them.
+    // A hero stands on Loamfall's rim looking up at the Reach, so the two islands layer under the
+    // title card instead of reading as a map view.
     const hx = 9;
     const hz = 5;
     const floor = world.groundHeight(hx, hz) ?? world.spawnGround.y;
@@ -38,11 +37,11 @@ export function stageShot(name, ctx) {
     const x = Math.round(world.spawnSky.x);
     const z = Math.round(world.spawnSky.z);
     const ceiling = world.ceilingAt(x, z) ?? 34;
-    // A short ledge mined out of the ceiling: the delver hangs beneath the open seam.
+    // Mine a short ledge out of the ceiling so the delver hangs beneath an open seam.
     for (let dx = 1; dx <= 3; dx += 1) {
       for (let dz = -1; dz <= 1; dz += 1) world.set(x + dx, ceiling, z + dz, 0);
     }
-    removeGems(world, 3);
+    takeGems(world, 3);
     view.syncWorld(world);
     player.sunstones = 3;
     player.lives = 3;
@@ -75,14 +74,14 @@ export function stageShot(name, ctx) {
     const baseZ = 2;
     const ground = world.groundHeight(baseX + 1, baseZ + 1) ?? 10;
     const towerTop = ground + 8;
-    // A tower raised in layers: slate footing, claystone body, chalk courses, a skystone crown,
-    // with a jutting deck and a glowmoss lamp aimed at the Reach above.
+    // A layered tower: slate footing, claystone body, chalk courses, a skystone crown, plus a deck
+    // jutting toward the hollow and a glowmoss lamp at its end.
     for (let dy = 1; dy <= 7; dy += 1) {
       const size = dy <= 2 ? 1 : 0;
       for (let dx = -1 - size; dx <= 1 + size; dx += 1) {
         for (let dz = -1 - size; dz <= 1 + size; dz += 1) {
           const edge = Math.abs(dx) === 1 + size || Math.abs(dz) === 1 + size;
-          if (dy > 2 && !edge) continue; // hollow upper floors
+          if (dy > 2 && !edge) continue;
           world.set(baseX + dx, ground + dy, baseZ + dz, dy % 3 === 0 ? 4 : dy <= 2 ? 3 : 2);
         }
       }
@@ -91,14 +90,13 @@ export function stageShot(name, ctx) {
       for (let dz = -2; dz <= 2; dz += 1) world.set(baseX + dx, towerTop, baseZ + dz, 4);
     }
     for (const [px, pz] of [[-2, -2], [2, -2], [-2, 2], [2, 2]]) world.set(baseX + px, towerTop + 1, baseZ + pz, 6);
-    // A deck jutting out toward the hollow, and a lamp at its end.
     for (let dz = -5; dz <= -3; dz += 1) {
       for (let dx = -1; dx <= 1; dx += 1) world.set(baseX + dx, towerTop, baseZ + dz, 2);
     }
     world.set(baseX - 1, towerTop + 1, baseZ - 5, 10);
     world.set(baseX + 1, towerTop + 1, baseZ - 5, 6);
     view.syncWorld(world);
-    removeGems(world, 5);
+    takeGems(world, 5);
     player.sunstones = 5;
     player.lives = 2;
     player.gravity = 1;
@@ -122,8 +120,8 @@ export function stageShot(name, ctx) {
     return (dt) => view.draw(player, 2.4, 0.2, dt, free);
   }
 
-  // victory: all sixteen seams opened, the win card over the Reach.
-  removeGems(world, world.gems.length);
+  // victory: every seam taken, the win card over the Reach.
+  takeGems(world, world.gems.length);
   view.syncWorld(world);
   player.sunstones = 12;
   player.lives = 2;
@@ -135,11 +133,11 @@ export function stageShot(name, ctx) {
   player.x = world.spawnSky.x;
   player.y = (world.ceilingAt(Math.round(world.spawnSky.x), Math.round(world.spawnSky.z)) ?? 34) - 1.02;
   player.z = world.spawnSky.z;
-    player.facing = 2.4;
+  player.facing = 2.4;
   player.isle = 'sky';
   fillBag(player, { fernmoss: 4, claystone: 2, slate: 9, chalk: 1, skystone: 11, cloudclay: 3 });
   game.time = 226;
-  ctx.setMode(MODE.won);
+  setMode(MODE.won);
   updateHud();
   const free = { pos: { x: 26, y: 19, z: 30 }, target: { x: 1, y: 27, z: -1 } };
   return (dt) => view.draw(player, 2.4, 0.2, dt, free);

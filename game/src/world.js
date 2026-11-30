@@ -1,14 +1,14 @@
-// The world: two procedurally generated floating islands in one voxel grid. Loamfall is a warm,
-// terraced island with a tapered keel; Halcyon Reach floats above it upside down, its flat
-// walkable face pointing at the sky below. Blocks live in a sparse map, the mesher reads it, and
-// a grid ray walk finds the block under the crosshair.
+// The world itself: two floating islands carved into one sparse voxel grid. Loamfall is the warm
+// island below with a terraced plateau and a pointed keel; Halcyon Reach hangs above it upside
+// down, its flat walkable face aimed at the hollow. The map holds only non-air cells, the renderer
+// walks it to merge faces, and a grid ray walk finds whatever sits under the crosshair.
 import { BLOCK_BY_ID, GEM_BLOCK, ISLANDS } from './config.js';
 
 const SPAN = 512;
 const OFFSET = 64;
 const keyOf = (x, y, z) => ((x + OFFSET) * SPAN + (y + OFFSET)) * SPAN + (z + OFFSET);
 
-/** mulberry32: a small deterministic generator so the same seed is the same pair of islands. */
+/** mulberry32: a tiny deterministic generator, so one seed always grows the same pair of isles. */
 export function createRandom(seed) {
   let a = seed >>> 0;
   return function random() {
@@ -20,6 +20,7 @@ export function createRandom(seed) {
   };
 }
 
+/** A cheap integer hash in [0, 1) for per-cell decisions: strata, moss, crystals, blossoms. */
 function hash2(x, z, salt) {
   let h = Math.imul(x | 0, 374761393) ^ Math.imul(z | 0, 668265263) ^ Math.imul(salt | 0, 1442695041);
   h = Math.imul(h ^ (h >>> 13), 1274126177);
@@ -30,7 +31,7 @@ function smooth(t) {
   return t * t * (3 - 2 * t);
 }
 
-/** Value noise in [-1, 1], smoothed between lattice points. */
+/** Smoothed value noise in [-1, 1] over a lattice. */
 function noise2(x, z, salt = 0) {
   const xi = Math.floor(x);
   const zi = Math.floor(z);
@@ -45,11 +46,12 @@ function noise2(x, z, salt = 0) {
   return (top + (bottom - top) * tz) * 2 - 1;
 }
 
+/** Two octaves of value noise: broad hills with a finer ridge on top. */
 function fbm(x, z, salt = 0) {
   return noise2(x, z, salt) * 0.68 + noise2(x * 2.1 + 5.2, z * 2.1 - 3.7, salt + 11) * 0.32;
 }
 
-/** The two islands' shapes, made once from the seed. */
+/** Grow both islands from one random source and return the world and the helpers the game needs. */
 export function createWorld(random) {
   const blocks = new Map();
   const gems = [];
@@ -63,7 +65,9 @@ export function createWorld(random) {
   const blockAt = (x, y, z) => BLOCK_BY_ID.get(get(x, y, z));
   const isSolid = (x, y, z) => (BLOCK_BY_ID.get(get(x, y, z))?.solid ?? false);
 
-  // ---- Loamfall: a broad turf plateau with terraced rim cliffs and a pointed keel ----
+  // ---- Loamfall --------------------------------------------------------------------------
+  // A broad turf plateau: an organic outline, slow hills, a terraced rim that falls away into a
+  // tapered keel, and strata of claystone, slate and chalk inside it.
   const g = ISLANDS.ground;
   const [gcx, gcz] = g.center;
   const topMap = new Map();
@@ -72,8 +76,6 @@ export function createWorld(random) {
       const d = Math.hypot(x - gcx, z - gcz) / g.radius;
       if (d > 0.9 + noise2(x * 0.26, z * 0.26, salt) * 0.09) continue;
       const rim = Math.min(1, Math.max(0, (d - 0.64) / 0.28));
-      // Two noise fields: slow hills across the plateau, and a high-frequency ridge that keeps the
-      // terraces from ringing the island like a cake.
       const plateau = g.top + 1.2 + fbm(x * 0.062, z * 0.062, salt) * 2.6 + fbm(x * 0.17, z * 0.17, salt + 9) * 0.9;
       const cliff = Math.pow(rim, 1.9) * (10 + fbm(x * 0.13, z * 0.13, salt + 11) * 4);
       const top = Math.round((plateau - cliff) / 2) * 2;
@@ -81,20 +83,21 @@ export function createWorld(random) {
       topMap.set(`${x},${z}`, top);
       for (let y = bottom; y <= top; y += 1) {
         const depth = top - y;
-        let id = 3; // slate core
-        if (depth === 0) id = fbm(x * 0.23, z * 0.23, salt + 7) > 0.87 ? 4 : 1; // chalk patches on the turf
+        let id = 3; // slate heart
+        if (depth === 0) id = fbm(x * 0.23, z * 0.23, salt + 7) > 0.87 ? 4 : 1; // chalk patches in the turf
         else if (depth <= 2) id = 2; // claystone skin
         else if (depth <= 5) id = 3;
         else if (Math.sin(y * 0.82 + fbm(x * 0.09, z * 0.09, salt + 5) * 2.2) > 0.84) id = 4; // chalk strata
-        else if (hash2(x, z * 31 + y, salt) > 0.93) id = 2; // claystone knots in the slate
-        // Moss spills over the rim where the turf meets the cliff.
-        if (depth === 1 && rim > 0.72 && hash2(x + 7, y * 5, z, salt + 41) > 0.6) id = 1;
+        else if (hash2(x, z * 31 + y, salt) > 0.93) id = 2; // claystone knots
+        if (depth === 1 && rim > 0.72 && hash2(x + 7, y * 5, z, salt + 41) > 0.6) id = 1; // moss over the rim
         set(x, y, z, id);
       }
     }
   }
 
-  // ---- Halcyon Reach: upside down, a flat skystone ceiling with a crown of rock aimed at the sky ----
+  // ---- Halcyon Reach ---------------------------------------------------------------------
+  // Upside down: the walkable ceiling is the low face, the rock piles upward into a crown aimed
+  // at the sky, and a scatter of stalactites hangs down into the hollow.
   const s = ISLANDS.sky;
   const [scx, scz] = s.center;
   const bellyMap = new Map();
@@ -108,15 +111,14 @@ export function createWorld(random) {
       bellyMap.set(`${x},${z}`, belly);
       for (let y = belly; y <= crown; y += 1) {
         const depth = y - belly;
-        let id = 8; // moonrock heart
-        if (depth === 0) id = rim > 0.42 && hash2(x * 3, y, z * 7, salt + 61) > 0.45 ? 10 : 6; // skystone face, mossed toward the rim
+        let id = 8; // moonrock
+        if (depth === 0) id = rim > 0.42 && hash2(x * 3, y, z * 7, salt + 61) > 0.45 ? 10 : 6; // skystone face, mossed at the rim
         else if (depth <= 2) id = 7; // cloudclay
         else if (depth <= 4) id = 6;
         else if (Math.sin(y * 0.9 + fbm(x * 0.1, z * 0.1, salt + 19) * 2.4) > 0.7) id = 7; // pale strata
         else if (hash2(x * 13 + y, z, salt + 31) > 0.88) id = 7;
         set(x, y, z, id);
       }
-      // A few tooth-like stalactites hang from the ceiling into the hollow.
       if (d < 0.66 && hash2(x * 5, z * 11, salt + 71) > 0.82) {
         const drop = 1 + Math.floor(hash2(z, x, salt + 73) * 2);
         for (let k = 1; k <= drop; k += 1) set(x, belly - k, z, 6);
@@ -125,7 +127,7 @@ export function createWorld(random) {
     }
   }
 
-  /** Boulders, rock spires and worn pits, so the turf is a place and not a plate. */
+  // Outcrops, plinths and a worn pit, so the turf is a place to walk rather than a flat plate.
   function dressGround() {
     for (let i = 0; i < 7; i += 1) {
       const angle = hash2(i, 1, 91) * Math.PI * 2;
@@ -134,7 +136,6 @@ export function createWorld(random) {
       const z = Math.round(gcz + Math.sin(angle) * radius);
       const top = topMap.get(`${x},${z}`);
       if (top === undefined) continue;
-      // Squat, mossy outcrops: a slate or chalk core with turf growing over its shoulders.
       set(x, top + 1, z, 3);
       set(x + 1, top + 1, z, 4);
       set(x, top + 1, z + 1, 2);
@@ -143,26 +144,26 @@ export function createWorld(random) {
       if (hash2(i, 6, 101) > 0.4) set(x + 2, top + 1, z, 1);
       if (hash2(i, 7, 103) > 0.55) set(x + 1, top + 2, z + 1, 1);
     }
-    // Two low chalk plinths, the island's landmarks.
     for (const [sx, sz, h] of [[7, -8, 3], [-9, 7, 2]]) {
       const top = topMap.get(`${sx},${sz}`);
       if (top === undefined) continue;
       for (let dy = 1; dy <= h; dy += 1) set(sx, top + dy, sz, dy === h ? 3 : 4);
     }
-    // A shallow worn pit with slate sides.
-    const pit = [4, 3];
-    const ptop = topMap.get(`${pit[0]},${pit[1]}`);
+    const pitX = 4;
+    const pitZ = 3;
+    const ptop = topMap.get(`${pitX},${pitZ}`);
     if (ptop !== undefined) {
       for (let dx = -1; dx <= 1; dx += 1) {
         for (let dz = -1; dz <= 1; dz += 1) {
           if (Math.abs(dx) + Math.abs(dz) > 1) continue;
-          set(pit[0] + dx, ptop, pit[1] + dz, 0);
-          set(pit[0] + dx, ptop - 1, pit[1] + dz, 3);
+          set(pitX + dx, ptop, pitZ + dz, 0);
+          set(pitX + dx, ptop - 1, pitZ + dz, 3);
         }
       }
     }
   }
-  // Crown spires on the Reach: moonrock teeth aimed at the sky, and a keel of stalactites under Loamfall.
+
+  // Moonrock spires above the Reach and hanging keel stones under Loamfall.
   function dressSky() {
     for (let i = 0; i < 9; i += 1) {
       const angle = hash2(i, 11, 107) * Math.PI * 2;
@@ -180,7 +181,6 @@ export function createWorld(random) {
       const high = 1 + Math.floor(hash2(i, 13, 111) * 4);
       for (let dy = 1; dy <= high; dy += 1) set(x, summit + dy, z, dy === high ? 7 : 8);
     }
-    // Hanging keel stones under Loamfall, so its underside is not a smooth bowl.
     for (let i = 0; i < 10; i += 1) {
       const angle = hash2(i, 21, 113) * Math.PI * 2;
       const radius = hash2(i, 22, 115) * g.radius * 0.55;
@@ -201,56 +201,55 @@ export function createWorld(random) {
   dressGround();
   dressSky();
 
-  // ---- Sunstone seams: one per gem slot on each island, set just under a surface you can reach ----
-  const placeGems = (island, count, surface) => {
+  // ---- Sunstone seams --------------------------------------------------------------------
+  // Eight per island, spread across the walkable surface: ground seams sit one block under the
+  // turf, sky seams are the ceiling face itself, so reaching either island's seams means digging.
+  function placeGems(island, count, surface) {
     const used = new Set();
     let tries = 0;
+    const meta = ISLANDS[island];
     while (gems.filter((gem) => gem.island === island).length < count && tries < 4000) {
       tries += 1;
-      const meta = ISLANDS[island];
-      const [cx, cz] = meta.center;
       const angle = random() * Math.PI * 2;
       const radius = meta.radius * (0.22 + random() * 0.5);
-      const x = Math.round(cx + Math.cos(angle) * radius);
-      const z = Math.round(cz + Math.sin(angle) * radius);
+      const x = Math.round(meta.center[0] + Math.cos(angle) * radius);
+      const z = Math.round(meta.center[1] + Math.sin(angle) * radius);
       const spot = `${x},${z}`;
       if (used.has(spot)) continue;
-      const y = surface(spot, x, z);
+      const y = surface(spot);
       if (y === null) continue;
       used.add(spot);
       set(x, y, z, GEM_BLOCK[island]);
       gems.push({ x, y, z, island, kind: GEM_BLOCK[island] });
     }
-  };
-  // Ground seams sit one block under the turf, so the crosshair sees them only after digging.
+  }
   placeGems('ground', ISLANDS.ground.gems, (spot) => {
     const top = topMap.get(spot);
     return top === undefined ? null : top - 1;
   });
-  // Sky seams are the underside face itself: mining the ceiling yields the pearl.
   placeGems('sky', ISLANDS.sky.gems, (spot) => bellyMap.get(spot) ?? null);
 
-  /** The highest solid block in a column, or null for the hollow. */
+  /** Highest solid block in a column, or null for the hollow. */
   function surfaceAt(x, z) {
     for (let y = 60; y >= -16; y -= 1) if (isSolid(x, y, z)) return y;
     return null;
   }
 
-  /** The first standable height of Loamfall in a column, searching only below the Reach. */
+  /** Feet height of the first standable spot on Loamfall, searching only below the Reach. */
   function groundHeight(x, z) {
     for (let y = 20; y >= -16; y -= 1) if (isSolid(x, y, z)) return y + 1;
     return null;
   }
 
-  /** The lowest solid block of the sky island in this column (its ceiling), or null. */
+  /** Lowest solid block of the sky island in this column (its walkable ceiling), or null. */
   function ceilingAt(x, z) {
     for (let y = 21; y <= 60; y += 1) if (isSolid(x, y, z)) return y;
     return null;
   }
 
   /**
-   * Walk the grid from origin along dir (unit) up to maxDist. Returns the first solid cell, the
-   * face normal it was entered through and the distance, or null when the ray reaches the hollow.
+   * Amanatides-Woo grid walk from origin along dir, up to maxDist. Returns the first solid cell,
+   * the face normal it was entered through, and the distance; null when the ray reaches the hollow.
    */
   function raycast(origin, dir, maxDist) {
     let x = Math.floor(origin.x);
@@ -262,14 +261,14 @@ export function createWorld(random) {
     const tDeltaX = dir.x === 0 ? Infinity : Math.abs(1 / dir.x);
     const tDeltaY = dir.y === 0 ? Infinity : Math.abs(1 / dir.y);
     const tDeltaZ = dir.z === 0 ? Infinity : Math.abs(1 / dir.z);
-    const next = (cell, step, origin1, delta) => {
+    const firstHit = (cell, step, start, delta) => {
       if (delta === Infinity) return Infinity;
       const boundary = cell + (step > 0 ? 1 : 0);
-      return (boundary - origin1) * (step > 0 ? 1 : -1) * delta;
+      return (boundary - start) * (step > 0 ? 1 : -1) * delta;
     };
-    let tMaxX = next(x, stepX, origin.x, tDeltaX);
-    let tMaxY = next(y, stepY, origin.y, tDeltaY);
-    let tMaxZ = next(z, stepZ, origin.z, tDeltaZ);
+    let tMaxX = firstHit(x, stepX, origin.x, tDeltaX);
+    let tMaxY = firstHit(y, stepY, origin.y, tDeltaY);
+    let tMaxZ = firstHit(z, stepZ, origin.z, tDeltaZ);
     let normal = [0, 0, 0];
     let dist = 0;
     for (let guard = 0; guard < 512 && dist <= maxDist; guard += 1) {

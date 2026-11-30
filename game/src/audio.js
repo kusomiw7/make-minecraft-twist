@@ -1,6 +1,7 @@
-// Every sound is synthesized here with WebAudio: no files, no network. A tone helper covers the
-// chimes and sweeps, filtered noise covers digging, and one master gain keeps a burst of events
-// from clipping. The context starts on the first click or key, as browsers require.
+// All sound is synthesized with WebAudio, so the page loads no audio file and makes no request. A
+// tone helper covers chimes and sweeps, filtered noise covers digging and footsteps, and a master
+// gain keeps a pile of simultaneous events from clipping. The context is created on the first
+// click or key press, as browsers require.
 export function createAudio() {
   let ctx = null;
   let master = null;
@@ -27,6 +28,7 @@ export function createAudio() {
     if (c && c.state === 'suspended') c.resume();
   }
 
+  /** One enveloped oscillator, optionally sweeping from freq to to. */
   function tone({ freq, to = freq, dur = 0.18, type = 'sine', gain = 0.22, delay = 0, detune = 0 }) {
     if (!ctx || muted) return;
     const t = ctx.currentTime + delay;
@@ -44,6 +46,7 @@ export function createAudio() {
     osc.stop(t + dur + 0.05);
   }
 
+  /** A bandpass sweep across the shared noise buffer: grit, thumps, wind. */
   function noise({ dur = 0.12, freq = 700, q = 1.2, gain = 0.25, delay = 0, to = null }) {
     if (!ctx || muted || !noiseBuffer) return;
     const t = ctx.currentTime + delay;
@@ -86,6 +89,7 @@ export function createAudio() {
       tone({ freq: 300, to: 520, dur: 0.14, type: 'triangle', gain: 0.1 });
     },
     flip() {
+      // A long rising hiss with a sub-bass under it: the sound of falling the wrong way.
       noise({ dur: 0.7, freq: 220, to: 2600, q: 0.5, gain: 0.16 });
       tone({ freq: 96, to: 640, dur: 0.6, type: 'sine', gain: 0.18 });
       tone({ freq: 1440, to: 480, dur: 0.5, type: 'triangle', gain: 0.07 });

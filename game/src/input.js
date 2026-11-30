@@ -1,14 +1,13 @@
-// Keyboard and mouse, folded into one small object the loop reads. Movement is held keys, actions
-// (flip, pause, confirm, mute) are queued presses so nothing is missed between frames, and the
-// mouse is either pointer-locked or dragged to orbit. Clicks are queued and consumed by the step.
+// Keyboard and mouse folded into one object the loop reads. Movement is held keys; discrete
+// actions (flip, pause, restart, mute, slot picks) are queued presses so none is lost between
+// frames; the mouse looks either pointer-locked or by dragging with the middle button. Clicks and
+// wheel ticks are queued too, and consumed by the frame that handles them.
 export function createInput(canvas) {
   const held = new Set();
   const queued = new Set();
   let yaw = 0.5;
   let pitch = 0.34;
   let dragging = false;
-  let lastX = 0;
-  let lastY = 0;
   let mineQueued = false;
   let placeQueued = false;
   let mineHeld = false;
@@ -29,45 +28,51 @@ export function createInput(canvas) {
     if (code === 'KeyR') queued.add('restart');
     if (/^Digit[1-7]$/.test(code)) queued.add(`slot:${Number(code.slice(5)) - 1}`);
   }
+
   function onKeyUp(event) {
     held.delete(event.code);
   }
+
   function onMouseMove(event) {
-    if (locked || dragging) {
-      yaw -= event.movementX * 0.0026;
-      pitch = Math.min(1.18, Math.max(-0.2, pitch + event.movementY * 0.0022));
-    }
+    if (!locked && !dragging) return;
+    yaw -= event.movementX * 0.0026;
+    pitch = Math.min(1.18, Math.max(-0.2, pitch + event.movementY * 0.0022));
   }
+
   function onMouseDown(event) {
     if (event.button === 0) {
       mineHeld = true;
-      // Queue the swing before anything can throw: a refused pointer lock (headless, or a
-      // browser policy) must never eat the click the player just made.
+      // Queue the swing first: a refused pointer lock (headless, or a browser policy) must never
+      // eat the click the player just made.
       mineQueued = true;
       if (!locked) {
         try {
-          canvas.requestPointerLock?.();
+          // Recent Chrome returns a promise and rejects it when the document is not focused
+          // (headless, or a policy); swallowing it keeps a refused lock out of the console.
+          canvas.requestPointerLock?.()?.catch?.(() => {});
         } catch {
-          // Pointer lock is a convenience; dragging to look still works without it.
+          // Pointer lock is a convenience; dragging still looks around.
         }
       }
     }
     if (event.button === 2) placeQueued = true;
     if (event.button === 1) dragging = true;
-    lastX = event.clientX;
-    lastY = event.clientY;
   }
+
   function onMouseUp(event) {
     if (event.button === 0) mineHeld = false;
     if (event.button === 1) dragging = false;
   }
+
   function onWheel(event) {
     event.preventDefault();
     wheel += Math.sign(event.deltaY);
   }
+
   function onContext(event) {
     event.preventDefault();
   }
+
   function onLockChange() {
     locked = document.pointerLockElement === canvas;
   }
